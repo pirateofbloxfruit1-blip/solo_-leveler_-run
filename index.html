@@ -1,0 +1,393 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Solo Leveling: Rise of the Shadow Speedrunner</title>
+    <style>
+        body { margin: 0; background: #000; overflow: hidden; color: white; font-family: monospace; }
+        #gameContainer { position: relative; width: 800px; height: 480px; margin: 20px auto; outline: 2px solid #00ffff; box-shadow: 0 0 20px #00ffff; }
+        canvas { background: #0b0c10; }
+        #hud { position: absolute; top: 10px; left: 10px; font-size: 18px; line-height: 1.4; text-shadow: 2px 2px #000; }
+        .crystal { color: #00ffff; font-weight: bold; }
+        .level { color: #45f3ff; }
+        .attack-status { color: #6a0dad; }
+    </style>
+</head>
+<body>
+    <h1>SOLO LEVELING ALPHA v2.0</h1>
+    <div id="gameContainer">
+        <div id="hud">
+            LEVEL: <span class="level" id="hud-level">1</span><br>
+            <span class="crystal">Crystals: <span id="hud-crystals">0</span></span><br>
+            <span class="attack-status">Press [J] to Slash</span>
+        </div>
+        <canvas id="gameCanvas" width="800" height="480"></canvas>
+    </div>
+
+    <script>
+        const canvas = document.getElementById('gameCanvas');
+        const ctx = canvas.getContext('2d');
+
+        // Game Configuration
+        const GRAVITY = 0.5;
+        const FRICTION = 0.96;
+        const MAX_SPEED = 14;
+        const JUMP_FORCE = -11;
+        const TILE_SIZE = 32;
+
+        const keys = { left: false, right: false, up: false, space: false, attack: false };
+        let currentLevelIndex = 1;
+
+        // Player (Sung Jin-Woo)
+        const player = {
+            x: 100, y: 300, vx: 0, vy: 0, width: 24, height: 48,
+            grounded: false, facing: 'right', crystals: 0,
+            animTimer: 0, isSpinning: false, trail: [],
+            // Combat state
+            isAttacking: false, attackTimer: 0, attackDuration: 12, attackCooldown: 20, cooldownTimer: 0,
+            invincibleTimer: 0
+        };
+
+        // Entities
+        let enemies = [];
+        let crystals = [];
+        let levelMap = [];
+        let levelWidth, levelHeight;
+
+        // --- ENEMY CLASS (Goblins) ---
+        class Enemy {
+            constructor(tileX, tileY, type = 'goblin') {
+                this.x = tileX * TILE_SIZE;
+                this.y = tileY * TILE_SIZE;
+                this.vx = (Math.random() - 0.5) * 2; // Slow random walk
+                this.width = 30; this.height = 30;
+                this.state = 'walk'; this.animFrame = 0;
+            }
+
+            update() {
+                this.x += this.vx;
+                // Basic wall turning logic
+                let nextTileX = Math.floor((this.vx > 0 ? this.x + this.width + 4 : this.x - 4) / TILE_SIZE);
+                let feetY = Math.floor((this.y + this.height) / TILE_SIZE);
+                
+                if (getTile(nextTileX, feetY) === 1 || getTile(nextTileX, feetY - 1) === 1) {
+                    this.vx *= -1;
+                }
+                this.animFrame++;
+            }
+
+            draw(ctx) {
+                // Vector-drawn Green Goblin
+                ctx.fillStyle = '#2d5a27'; // Dark green body
+                ctx.fillRect(this.x, this.y, this.width, this.height);
+                ctx.fillStyle = '#ff0000'; // Red eyes
+                ctx.fillRect(this.x + (this.vx > 0 ? 20 : 6), this.y + 10, 4, 4);
+                ctx.fillRect(this.x + (this.vx > 0 ? 25 : 11), this.y + 10, 4, 4);
+                // Dagger
+                ctx.strokeStyle = '#aaaaaa'; ctx.lineWidth = 2;
+                ctx.beginPath(); ctx.moveTo(this.x + 15, this.y + 20); ctx.lineTo(this.x + 15 + this.vx*10, this.y + 25); ctx.stroke();
+            }
+        }
+
+        // --- MAP GENERATION & LEVEL MANAGER ---
+        function loadLevel(levelNum) {
+            currentLevelIndex = levelNum;
+            enemies = [];
+            crystals = [];
+            
+            // Default level size
+            levelHeight = 15;
+            levelMap = Array.from({ length: levelHeight }, () => new Array(200).fill(0));
+
+            if (levelNum === 1) { // LEVEL 1: High-Speed Straightaway
+                levelWidth = 120;
+                for (let x = 0; x < levelWidth; x++) {
+                    if (x < 15) { levelMap[13][x] = 1; levelMap[14][x] = 1; } // Start platform
+                    else if (x > 15 && x < 80) { levelMap[13][x] = 1; levelMap[14][x] = 1; } // Long run
+                    else { levelMap[13][x] = 1; } // Fallback floor
+
+                    // Spawn Goblins & Crystals
+                    if (x > 20 && x < 80 && x % 15 === 0) enemies.push(new Enemy(x, 12));
+                    if (x > 16 && x < 80 && x % 4 === 0) levelMap[11][x] = 2;
+                }
+                levelMap[12][115] = 3; // Places Gate at the end of Level 1
+                player.x = 100; player.y = 300; // Reset player
+            } 
+                else if (levelNum === 2) { // LEVEL 2: Staggered Ascent (Solo Leveling Gate Feel)
+                levelWidth = 100;
+                for (let x = 0; x < levelWidth; x++) {
+                    let h = Math.floor(x / 10);
+                    for (let step = 0; step <= h; step++) {
+                        if (14 - step >= 0) levelMap[14 - step][x] = 1;
+                    }
+                    // Platform layers
+                    if (x > 10 && x < 90 && x % 12 === 0) {
+                        for(let pw=0; pw<5; pw++) { if(x+pw<levelWidth) levelMap[14-h-3][x+pw] = 1; }
+                        enemies.push(new Enemy(x+2, 14-h-4));
+                        levelMap[14-h-4][x+2] = 2; levelMap[14-h-4][x+3] = 2;
+                    }
+                }
+                
+                // Fixed Portal Position
+                levelMap[5][95] = 3; 
+                
+                player.x = 100; player.y = 300;
+            }
+            else { // LEVEL 3: Vertical Challenge & Pits
+                levelWidth = 80;
+                for (let x = 0; x < levelWidth; x++) {
+                    if (x < 5 || x > 75) { levelMap[13][x] = 1; levelMap[14][x] = 1; } // Safety starts/ends
+                    // Random Floating Pillars
+                    if (x % 7 === 0 && x > 10 && x < 70) {
+                        for(let py=5; py<13; py+=3) { levelMap[py][x] = 1; levelMap[py][x+1] = 1; }
+                        enemies.push(new Enemy(x, 11));
+                    }
+                }
+                levelMap[12][76] = 3; // LEVEL COMPLETION GATE
+                player.x = 100; player.y = 300;
+            }
+        }
+
+        // --- INPUTS ---
+        window.addEventListener('keydown', (e) => {
+            const key = e.key.toLowerCase();
+            if (key === 'arrowleft' || key === 'a') keys.left = true;
+            if (key === 'arrowright' || key === 'd') keys.right = true;
+            if (key === 'arrowup' || key === 'w' || key === ' ' || key === 'spacebar') keys.space = true;
+            if (key === 'j') keys.attack = true;
+        });
+
+        window.addEventListener('keyup', (e) => {
+            const key = e.key.toLowerCase();
+            if (key === 'arrowleft' || key === 'a') keys.left = false;
+            if (key === 'arrowright' || key === 'd') keys.right = false;
+            if (key === 'arrowup' || key === 'w' || key === ' ' || key === 'spacebar') keys.space = false;
+            if (key === 'j') keys.attack = false;
+        });
+
+        canvas.addEventListener('mousedown', () => { keys.attack = true; });
+        canvas.addEventListener('mouseup', () => { keys.attack = false; });
+
+        function getTile(tileX, tileY) {
+            if (tileX < 0 || tileX >= levelWidth || tileY < 0 || tileY >= levelHeight) return 0;
+            return levelMap[tileY][tileX];
+        }
+
+        // --- UPDATE ENGINE ---
+        function update() {
+            // Movement Physics (Sonic Momentum)
+            if (keys.left) { player.vx -= 0.15; player.facing = 'left'; } 
+            else if (keys.right) { player.vx += 0.15; player.facing = 'right'; } 
+            else { player.vx *= FRICTION; }
+
+            if (!player.isAttacking) {
+                if (player.vx > MAX_SPEED) player.vx = MAX_SPEED;
+                if (player.vx < -MAX_SPEED) player.vx = -MAX_SPEED;
+            }
+
+            player.vy += GRAVITY;
+
+            if (keys.space && player.grounded) {
+                player.vy = JUMP_FORCE; player.grounded = false; player.isSpinning = true;
+            }
+
+            // --- COMBAT & ABILITIES ---
+            player.cooldownTimer--;
+            player.invincibleTimer--;
+
+            if (keys.attack && !player.isAttacking && player.cooldownTimer <= 0) {
+                // Execute Kasaka's Dash Slash
+                player.isAttacking = true;
+                player.attackTimer = player.attackDuration;
+                player.vx = (player.facing === 'right' ? 1 : -1) * (MAX_SPEED + 6); // Add dash boost
+                player.cooldownTimer = player.attackCooldown;
+            }
+
+            if (player.isAttacking) {
+                player.attackTimer--;
+                player.vy *= 0.5; // Hover slightly while dashing
+                if (player.attackTimer <= 0) player.isAttacking = false;
+            }
+
+            // --- ENTITY INTERACTIONS & COLLISIONS ---
+            enemies.forEach(e => e.update());
+
+            // Check Player vs Enemies
+            for (let i = enemies.length - 1; i >= 0; i--) {
+                let e = enemies[i];
+                if (player.x < e.x + e.width && player.x + player.width > e.x && player.y < e.y + e.height && player.y + player.height > e.y) {
+                    if (player.isAttacking) {
+                        // Enemy defeated by attack
+                        enemies.splice(i, 1);
+                        player.crystals += 2; // Bonus crystals for defeat
+                    } else if (player.invincibleTimer <= 0) {
+                        // Player takes damage (Drops Crystals)
+                        player.vx = (player.x < e.x ? -1 : 1) * 6; // Knockback
+                        player.vy = -5;
+                        player.grounded = false;
+                        player.crystals = Math.max(0, player.crystals - 10);
+                        player.invincibleTimer = 60; // 1 second immunity
+                    }
+                }
+            }
+
+            // Standard collisions
+            player.x += player.vx;
+            handleHorizontalCollisions();
+            player.y += player.vy;
+            handleVerticalCollisions();
+
+            // Boundaries & Pit logic
+            if (player.y > canvas.height + 100) { player.x = 100; player.y = 200; player.vx = 0; player.vy = 0; }
+            if (player.grounded) player.isSpinning = false;
+            
+            player.animTimer++;
+            if (Math.abs(player.vx) > 6) {
+                player.trail.push({x: player.x, y: player.y});
+                if (player.trail.length > 5) player.trail.shift();
+            } else { player.trail.shift(); }
+
+            // --- FIXED LEVEL COMPLETION CHECK ---
+            let checkLeft = Math.floor(player.x / TILE_SIZE);
+            let checkRight = Math.floor((player.x + player.width) / TILE_SIZE);
+            let checkTop = Math.floor(player.y / TILE_SIZE);
+            let checkBottom = Math.floor((player.y + player.height) / TILE_SIZE);
+
+            let touchedPortal = false;
+            for (let tx = checkLeft; tx <= checkRight; tx++) {
+                for (let ty = checkTop; ty <= checkBottom; ty++) {
+                    if (getTile(tx, ty) === 3) {
+                        touchedPortal = true;
+                    }
+                }
+            }
+
+            if (touchedPortal) {
+                if (currentLevelIndex === 3) { 
+                    alert("Congratulations Monarch! You have cleared all Gates!"); 
+                    loadLevel(1); 
+                } else { 
+                    loadLevel(currentLevelIndex + 1); 
+                }
+            }
+        }
+
+        // --- COLLISION LOGIC ---
+        function handleHorizontalCollisions() {
+            let leftTile = Math.floor(player.x / TILE_SIZE);
+            let rightTile = Math.floor((player.x + player.width) / TILE_SIZE);
+            // Ignore the ground tile he is walking on! (Your previous fix)
+            let topTile = Math.floor(player.y / TILE_SIZE);
+            let bottomTile = Math.floor((player.y + player.height - 4) / TILE_SIZE);
+
+            for (let y = topTile; y <= bottomTile; y++) {
+                if (getTile(leftTile, y) === 1) { player.x = (leftTile + 1) * TILE_SIZE; player.vx = 0; }
+                if (getTile(rightTile, y) === 1) { player.x = rightTile * TILE_SIZE - player.width; player.vx = 0; }
+            }
+            // Separate collection loop
+            let trueBottomTile = Math.floor((player.y + player.height) / TILE_SIZE);
+            for (let y = topTile; y <= trueBottomTile; y++) {
+                if (getTile(leftTile, y) === 2) { levelMap[y][leftTile] = 0; player.crystals++; }
+                if (getTile(rightTile, y) === 2) { levelMap[y][rightTile] = 0; player.crystals++; }
+            }
+        }
+
+        function handleVerticalCollisions() {
+            let leftTile = Math.floor(player.x / TILE_SIZE);
+            let rightTile = Math.floor((player.x + player.width) / TILE_SIZE);
+            let topTile = Math.floor(player.y / TILE_SIZE);
+            let bottomTile = Math.floor((player.y + player.height) / TILE_SIZE);
+            player.grounded = false;
+            for (let x = leftTile; x <= rightTile; x++) {
+                if (getTile(x, topTile) === 1) { player.y = (topTile + 1) * TILE_SIZE; player.vy = 0; }
+                if (getTile(x, bottomTile) === 1) { player.y = bottomTile * TILE_SIZE - player.height; player.vy = 0; player.grounded = true; }
+            }
+        }
+
+        // --- DRAW ENGINE (FIXED CAMERA & PORTALS) ---
+        function draw() {
+            ctx.clearRect(0, 0, canvas.width, canvas.height);
+            
+            // FIX: Smooth dynamic camera tracking that moves past the initial screen width
+            let cameraX = player.x - canvas.width / 2 + player.width / 2;
+            let maxCameraX = (levelWidth * TILE_SIZE) - canvas.width;
+            if (cameraX < 0) cameraX = 0;
+            if (cameraX > maxCameraX) cameraX = maxCameraX;
+
+            ctx.save(); 
+            ctx.translate(-cameraX, 0);
+
+            // Draw Map Tiles (Environment update)
+            for (let y = 0; y < levelHeight; y++) {
+                for (let x = 0; x < levelWidth; x++) {
+                    let tile = getTile(x, y);
+                    if (tile === 1) {
+                        ctx.fillStyle = (currentLevelIndex % 2 === 0) ? '#1a1c23' : '#1f1136'; 
+                        ctx.fillRect(x * TILE_SIZE, y * TILE_SIZE, TILE_SIZE, TILE_SIZE);
+                        ctx.strokeStyle = (currentLevelIndex === 2) ? '#00ff00' : '#45f3ff';
+                        ctx.strokeRect(x * TILE_SIZE, y * TILE_SIZE, TILE_SIZE, TILE_SIZE);
+                    } else if (tile === 2) {
+                        // Animate Crystal
+                        let bounce = Math.sin((Date.now() + x*50) / 150) * 3;
+                        ctx.fillStyle = '#00ffff'; ctx.beginPath();
+                        ctx.moveTo(x*TILE_SIZE+16, y*TILE_SIZE+8+bounce); 
+                        ctx.lineTo(x*TILE_SIZE+28, y*TILE_SIZE+16+bounce); 
+                        ctx.lineTo(x*TILE_SIZE+16, y*TILE_SIZE+24+bounce); 
+                        ctx.lineTo(x*TILE_SIZE+4, y*TILE_SIZE+16+bounce); 
+                        ctx.fill();
+                    } else if (tile === 3) {
+                        // FIX: Massive, unmissable neon dungeon gate portal at the level end
+                        let portalPulse = Math.abs(Math.sin(Date.now() / 200)) * 10;
+                        ctx.fillStyle = '#00ffff';
+                        ctx.shadowBlur = 15 + portalPulse;
+                        ctx.shadowColor = '#00ffff';
+                        // Draw outer portal frame
+                        ctx.fillRect(x * TILE_SIZE, (y - 2) * TILE_SIZE, TILE_SIZE * 2, TILE_SIZE * 3);
+                        // Draw swirling inner gate core
+                        ctx.fillStyle = '#4b0082';
+                        ctx.fillRect(x * TILE_SIZE + 6, (y - 2) * TILE_SIZE + 6, (TILE_SIZE * 2) - 12, (TILE_SIZE * 3) - 12);
+                        ctx.shadowBlur = 0; // reset
+                    }
+                }
+            }
+
+            // Draw Enemies
+            enemies.forEach(e => e.draw(ctx));
+
+            // Draw Player & Effects
+            if (player.invincibleTimer > 0 && player.animTimer % 10 < 5) { /* Blink while immune */ } else {
+                player.trail.forEach((t, i) => { ctx.fillStyle = `rgba(106, 13, 173, ${0.1 * (i + 1)})`; ctx.fillRect(t.x, t.y, player.width, player.height); });
+
+                ctx.save();
+                ctx.translate(player.x + player.width / 2, player.y + player.height / 2);
+                if (player.facing === 'left') ctx.scale(-1, 1);
+                
+                if (player.isAttacking) {
+                    ctx.fillStyle = 'rgba(255, 255, 255, 0.8)'; 
+                    ctx.beginPath(); ctx.moveTo(10, -5); ctx.lineTo(40, -10); ctx.lineTo(10, -15); ctx.fill();
+                }
+
+                ctx.fillStyle = (player.isSpinning) ? '#4b0082' : '#111116';
+                if(player.isSpinning) { ctx.beginPath(); ctx.arc(0, 0, player.height/2, 0, Math.PI * 2); ctx.fill(); }
+                else {
+                    ctx.fillRect(-12, -24, 24, 48); 
+                    ctx.fillStyle = '#00ffff'; ctx.fillRect(6, -21, 5, 2); 
+                }
+                ctx.restore();
+            }
+
+            ctx.restore();
+            // HUD Update
+            document.getElementById('hud-level').innerText = currentLevelIndex;
+            document.getElementById('hud-crystals').innerText = player.crystals;
+        }
+
+        // --- INIT ---
+        loadLevel(1);
+        function gameLoop() { update(); draw(); requestAnimationFrame(gameLoop); }
+        window.focus();
+        gameLoop();
+    </script>
+</body>
+</html>
